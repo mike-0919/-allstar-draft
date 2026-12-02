@@ -1,0 +1,30 @@
+/* The Python interpreter and all draft decisions run in this dedicated worker. */
+let py;
+let queue = Promise.resolve();
+const runtimeURL = 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
+async function start() {
+  importScripts(runtimeURL + 'pyodide.js');
+  py = await loadPyodide({indexURL: runtimeURL});
+  const files = ['draft_manager.py', 'web_engine.py', 'allstar_2026_improved_database_v3.json', 'browser_check.py'];
+  await Promise.all(files.map(async name => {
+    const res = await fetch(new URL(name, self.location.href));
+    if (!res.ok) throw new Error(name + ' の読み込みに失敗しました (' + res.status + ')');
+    py.FS.writeFile(name, new Uint8Array(await res.arrayBuffer()));
+  }));
+  await py.runPythonAsync('from web_engine import dispatch\nimport json');
+}
+self.onmessage = ({data}) => {
+  queue = queue.then(async () => {
+    try {
+      if (!py) await start();
+      if(data.request.op === 'selftest') {
+        const result = JSON.parse(await py.runPythonAsync('from browser_check import browser_check\nbrowser_check()'));
+        self.postMessage({id:data.id,result});
+        return;
+      }
+      py.globals.set('request_json', JSON.stringify(data.request));
+      const result = JSON.parse(await py.runPythonAsync('dispatch(json.loads(request_json))'));
+      self.postMessage({id:data.id, result});
+    } catch (e) { self.postMessage({id:data.id, error:String(e.message || e)}); }
+  });
+};
