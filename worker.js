@@ -5,7 +5,7 @@ const runtimeURL = 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
 async function start() {
   importScripts(runtimeURL + 'pyodide.js');
   py = await loadPyodide({indexURL: runtimeURL});
-  const files = ['draft_manager.py', 'web_engine.py', 'allstar_2026_improved_database_v3.json', 'browser_check.py'];
+  const files = ['draft_manager.py', 'web_engine.py', 'management.py', 'lineup.py', 'allstar_2026_improved_database_v3.json', 'browser_check.py', 'feature_checks.py'];
   await Promise.all(files.map(async name => {
     const res = await fetch(new URL(name, self.location.href));
     if (!res.ok) throw new Error(name + ' の読み込みに失敗しました (' + res.status + ')');
@@ -18,7 +18,7 @@ self.onmessage = ({data}) => {
     try {
       if (!py) await start();
       if(data.request.op === 'selftest') {
-        const result = JSON.parse(await py.runPythonAsync('from browser_check import browser_check\nbrowser_check()'));
+        const result = JSON.parse(await py.runPythonAsync('import json\nfrom feature_checks import run_feature_checks\njson.dumps(run_feature_checks(3))'));
         self.postMessage({id:data.id,result});
         return;
       }

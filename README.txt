@@ -1,8 +1,11 @@
-オールスタードラフト Web版
+オールスタードラフト Web版・2026-12-03更新
 
-公開手順は guide.html をブラウザで開いてください。
-このフォルダー内のファイルをGitHubリポジトリ直下へアップロードし、Settings > Pages > main / (root) で公開できます。
-公開後はスマホのURLから利用します。ローカルのindex.htmlを直接開く方式には対応していません。
-初回はPyodide 0.27.7をCDNから取得します。外部生成AI/APIキーは使いません。
+初回公開：guide.html
+配置変更・投手編成・選手DB管理・打順：updates.html
+打順研究と仮定：research.html
+公開後の追加機能自動検査：check.html
 
-検証範囲：ローカルPythonで100回132人完走。Pyodide実ブラウザ・画面操作・スマホ実機は開発環境の接続制約により未確認。check.htmlで端末上の検査を実行できます。
+このフォルダー内の全ファイルをGitHubリポジトリ直下へアップロードし、Settings > Pages > main / (root) で公開します。
+旧保存は自動移行します。更新前に保存JSONをダウンロードしてください。変更DBも保存に同梱されます。
+Pyodide 0.27.7はCDNから読み込みます。外部生成AI・APIキーは不要です。
+通常のPythonとPyodideでエンジンを実行検証し、DOM/IndexedDB代替環境を実際のPyodideへ接続して画面処理も検査しました。実ブラウザの描画・スマホ実機速度は未確認です。

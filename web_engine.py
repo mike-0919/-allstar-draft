@@ -6,21 +6,44 @@ import hashlib
 import json
 import os
 from draft_manager import DraftManager, TEAMS, AI_TEAMS, BATTER_POSITIONS, PITCHER_ROLES
+from management import ManagementMixin, fingerprint, validate_catalog
 
 DB = 'allstar_2026_improved_database_v3.json'
 
 
-class WebDraft(DraftManager):
+class WebDraft(ManagementMixin, DraftManager):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.remaining = {n: p for n, p in self.players_by_name.items() if self.is_available(n)}
+        self.base_database = copy.deepcopy(self.db)
+        self.refresh_database()
         self.pressure = {}
 
     def init_new_draft(self):
         super().init_new_draft()
         self.state['external_verified'] = {}
+        self.state['position_changes'] = []
+        self.state['lineups'] = {}
+        self.state['pitcher_plan'] = {'先発':6,'中継ぎ':5,'抑え':1,'自由':1}
         if hasattr(self, 'remaining'):
             self.remaining = {n: p for n, p in self.players_by_name.items() if self.is_available(n)}
+
+    def is_available(self, player_name):
+        return super().is_available(player_name) and not self.players_by_name.get(player_name,{}).get('disabled',False)
+
+    def pitcher_roles(self, team):
+        r=self.state['rosters'][team];count=self.team_counts(team)[1]
+        if count>=13:return []
+        target={'先発':6,'中継ぎ':5,'抑え':1}
+        deficits={s:max(0,n-len(r[s])) for s,n in target.items()}
+        allowed=[]
+        for s in PITCHER_ROLES:
+            if s=='先発' and len(r[s])>=6:continue
+            after=sum(max(0,n-len(r[k])-(k==s)) for k,n in target.items())
+            if after<=12-count:allowed.append(s)
+        # Existing saves / explicit manual changes can violate the base plan. Fill what remains.
+        if not allowed:
+            allowed=[s for s in PITCHER_ROLES if deficits[s]==max(deficits.values()) and (s!='先発' or len(r[s])<6)]
+        return allowed
 
     def active_teams(self):
         if self.state['completed']:
@@ -32,6 +55,8 @@ class WebDraft(DraftManager):
             return False, '球団が不正です。'
         if player_name in self.players_by_name:
             p = self.players_by_name[player_name]
+            if p.get('disabled'):
+                return False, 'この選手は指名対象から除外されています。'
             if p.get('eligibility') not in ('現役', '2021以降引退', '指定OB'):
                 return False, '資格未確認です。'
             if p.get('eligibility') == '指定OB' and player_name not in self.allowlist:
@@ -40,6 +65,11 @@ class WebDraft(DraftManager):
             if kind and kind != actual:
                 return False, '選手の野手／投手区分と一致しません。'
             kind = actual
+            if actual=='投手' and slot in PITCHER_ROLES and slot not in self.pitcher_roles(team):
+                ok,payload,_=self.verify_and_reveal_commit()
+                frozen=payload.get('picks',{}).get(team,{}) if ok else {}
+                if frozen.get('player')!=player_name or frozen.get('slot')!=slot:
+                    return False, '先発6・中継ぎ5・抑え1＋自由1を埋めるため、別の投手役割を選んでください。'
             if slot is not None:
                 if slot not in p['用途別最高版']:
                     return False, 'この選手の登録可能な配置ではありません。'
@@ -104,6 +134,8 @@ class WebDraft(DraftManager):
         return super().decide_ai_picks(teams_to_pick)
 
     def _candidate_score_for_team(self, team, p, rng):
+        if self.player_kind[p['name']]=='投手':
+            p=dict(p,用途別最高版={s:u for s,u in p['用途別最高版'].items() if s in self.pitcher_roles(team)})
         c = super()._candidate_score_for_team(team, p, rng)
         if c:
             c['score'] += self.pressure.get(c['slot'], 0)
@@ -111,6 +143,9 @@ class WebDraft(DraftManager):
 
     def _assign_player(self, *args, **kwargs):
         result = super()._assign_player(*args, **kwargs)
+        a=self.state['acquired'][args[1]]
+        a['draft_slot']=a['slot']
+        a['player_snapshot']=copy.deepcopy(self.players_by_name.get(args[1]))
         if hasattr(self, 'remaining'):
             self.remaining.pop(args[1], None)
         return result
@@ -158,15 +193,28 @@ class WebDraft(DraftManager):
 
     def bundle(self):
         raw = open(self.commit_path, encoding='utf8').read() if os.path.exists(self.commit_path) else None
-        return dict(schema=1, database_sha256=hashlib.sha256(open(self.db_path, 'rb').read()).hexdigest(),
-                    state=self.state, secret=raw)
+        return dict(schema=2, database_sha256=fingerprint(self.db),database=self.db,state=self.state, secret=raw)
 
     def restore(self, bundle):
-        if bundle.get('schema') != 1 or bundle.get('database_sha256') != self.bundle()['database_sha256']:
+        schema=bundle.get('schema')
+        if schema not in (1,2):
             raise ValueError('保存形式またはDBが異なります。')
-        old = self.bundle()
+        if schema==1 and bundle.get('database_sha256')!=hashlib.sha256(open(self.db_path,'rb').read()).hexdigest():
+            raise ValueError('旧保存データのDBが異なります。')
+        if schema==2 and fingerprint(bundle.get('database'))!=bundle.get('database_sha256'):
+            raise ValueError('保存DBのハッシュが一致しません。')
+        newdb=validate_catalog(bundle['database'],self.base_database) if schema==2 else copy.deepcopy(self.base_database)
+        old = copy.deepcopy(self.bundle())
         try:
+            self.db=newdb
             self.state = copy.deepcopy(bundle['state'])
+            for n,a in self.state['acquired'].items():
+                a.setdefault('draft_slot',a['slot'])
+                a.setdefault('player_snapshot',copy.deepcopy(next((p for p in self.db['players'] if p['name']==n),None)))
+            self.state.setdefault('position_changes',[])
+            self.state.setdefault('lineups',{})
+            self.state.setdefault('pitcher_plan',{'先発':6,'中継ぎ':5,'抑え':1,'自由':1})
+            self.refresh_database()
             secret = bundle.get('secret')
             if secret is not None:
                 with open(self.commit_path, 'w', encoding='utf8') as f:
@@ -177,7 +225,9 @@ class WebDraft(DraftManager):
             self.remaining = {n:p for n,p in self.players_by_name.items() if self.is_available(n)}
             self.save_state()
         except Exception as exc:
+            self.db=old['database']
             self.state = old['state']
+            self.refresh_database()
             if old['secret'] is not None:
                 with open(self.commit_path, 'w', encoding='utf8') as f:
                     f.write(old['secret'])
@@ -206,9 +256,9 @@ class WebDraft(DraftManager):
                     if n in self.players_by_name:
                         assert a['kind'] == self.player_kind[n]
                         v = next(v for v in self.players_by_name[n]['versions'] if v['version']==a['version'])
-                        assert slot in v['評価']['配置別']
+                        assert slot in (BATTER_POSITIONS+['野手未配置'] if a['kind']=='野手' else PITCHER_ROLES+['投手未配置'])
                     else:
-                        assert n in s['external_verified'] and slot == a['kind']+'未配置'
+                        assert n in s['external_verified'] and slot in (BATTER_POSITIONS+['野手未配置'] if a['kind']=='野手' else PITCHER_ROLES+['投手未配置'])
         assert len(seen) == len(set(seen)) and set(seen) == set(s['acquired'])
         won = {}
         expected_round, expected_attempt = 1, 1
@@ -238,7 +288,7 @@ class WebDraft(DraftManager):
                 pk = h['picks'][t]
                 assert all(w[k]==pk[k] for k in ('player','version','slot'))
                 a = s['acquired'][w['player']]
-                assert a['round']==h['round'] and a['version']==w['version'] and a['slot']==w['slot']
+                assert a['round']==h['round'] and a['version']==w['version'] and a.get('draft_slot',a['slot'])==w['slot']
                 won[w['player']] = t
             round_done.update(h['winners'])
             if len(round_done)==6:
@@ -251,6 +301,14 @@ class WebDraft(DraftManager):
         if not s['completed']:
             assert (s['round'],s['attempt']) == (expected_round,expected_attempt)
         assert won == {n:a['team'] for n,a in s['acquired'].items()}
+        positions={n:a.get('draft_slot',a['slot']) for n,a in s['acquired'].items()}
+        for move in s.get('position_changes',[]):
+            for c in move['changes']:
+                assert positions[c['player']]==c['from'] and s['acquired'][c['player']]['team']==move['team']
+                positions[c['player']]=c['to']
+        assert positions=={n:a['slot'] for n,a in s['acquired'].items()}
+        for t,entry in s.get('lineups',{}).items():
+            assert set(entry['order'])=={n for n,a in s['acquired'].items() if a['team']==t and a['kind']=='野手'} and len(entry['order'])==9
         if s['pending_commit_hash']:
             ok, pay, _ = self.verify_and_reveal_commit()
             assert ok and pay['round']==s['round'] and pay['attempt']==s['attempt']
@@ -282,6 +340,15 @@ def _dispatch(request):
         dm.prepare()
     elif op == 'external':
         dm.register_external(**request['player'])
+    elif op == 'move':
+        dm.move_player(**request['move'])
+        dm.prepare()
+    elif op == 'database':
+        dm.edit_database(**request['edit'])
+        dm.prepare()
+    elif op == 'lineup':
+        from lineup import set_lineups
+        set_lineups(dm,request.get('team'),request.get('order'))
     elif op == 'recover':
         # Explicit recovery only. The previous hash is recorded, never silently replaced.
         dm.state.setdefault('invalidated_commits', []).append(dm.state['pending_commit_hash'])
@@ -291,7 +358,8 @@ def _dispatch(request):
     else:
         raise ValueError('未知の操作です。')
     dm.audit()
-    return json.dumps({'state':dm.state, 'bundle':dm.bundle()}, ensure_ascii=False)
+    dm.save_state()
+    return json.dumps({'state':dm.state, 'bundle':dm.bundle(),'database':dm.db}, ensure_ascii=False)
 
 
 def dispatch(request):
@@ -301,12 +369,13 @@ def dispatch(request):
         return _dispatch(request)
     except Exception:
         if previous is not None:
+            dm.db=previous['database']
             dm.state = previous['state']
             if previous['secret'] is not None:
                 with open(dm.commit_path, 'w', encoding='utf8') as f:
                     f.write(previous['secret'])
             elif os.path.exists(dm.commit_path):
                 os.remove(dm.commit_path)
-            dm.remaining = {n:p for n,p in dm.players_by_name.items() if dm.is_available(n)}
+            dm.refresh_database()
             dm.save_state()
         raise
