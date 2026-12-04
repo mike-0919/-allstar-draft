@@ -14,7 +14,7 @@ function renderManagement(){
 window.renderManagement=renderManagement;
 window.managementControls=()=>{for(const id of ['auto-lineups','auto-human'])$(id).disabled=busy||fatal||!state?.completed;};
 function renderPitchers(){
- $('pitcher-status').innerHTML=TEAMS.map(t=>{const r=state.rosters[t];const deficits=PIT.map((s,i)=>[s,Math.max(0,[6,5,1][i]-r[s].length)]).filter(x=>x[1]);const extra=Math.max(0,r.中継ぎ.length-5)+Math.max(0,r.抑え.length-1);return `<div class="pitcher-summary"><strong>${esc(t)}</strong>：先発 ${r.先発.length}/6 · 中継ぎ ${r.中継ぎ.length}/5 · 抑え ${r.抑え.length}/1 · 自由枠使用 ${extra}/1<br><span class="muted">${deficits.length?'基本編成まで '+deficits.map(x=>x.join('あと')+'人').join('、'):'基本編成充足'}${extra>1?'（手動変更により自由枠を超える配分）':''}</span></div>`;}).join('');
+ $('pitcher-status').innerHTML=TEAMS.map(t=>{const r=state.rosters[t];const deficits=PIT.map((s,i)=>[s,Math.max(0,[6,5,1][i]-r[s].length)]).filter(x=>x[1]);const extra=Math.max(0,r.中継ぎ.length-5)+Math.max(0,r.抑え.length-1);return `<div class="pitcher-summary"><strong>${esc(t)}</strong>：先発 ${r.先発.length}/6 · 中継ぎ ${r.中継ぎ.length}/5 · 抑え ${r.抑え.length}/1<br><span class="muted">${deficits.length?'基本編成まで '+deficits.map(x=>x.join('あと')+'人').join('、'):'基本編成充足'}${extra>0?'（手動変更により基本編成を超える配分）':''}</span></div>`;}).join('');
 }
 function renderMovePlayers(){const t=$('move-team').value,current=$('move-player').value;const names=Object.keys(state.acquired).filter(n=>state.acquired[n].team===t);$('move-player').innerHTML=elOptions(names,names.includes(current)?current:names[0]);renderMoveTargets();}
 function renderMoveTargets(){const a=state.acquired[$('move-player').value];$('move-target').innerHTML=a?elOptions(a.kind==='野手'?BAT:PIT,a.slot):'';renderMoveSwap();}

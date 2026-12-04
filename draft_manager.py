@@ -22,8 +22,8 @@ PITCHER_ROLES = ["先発", "中継ぎ", "抑え"]
 ALL_DISPLAY_ROWS = BATTER_POSITIONS + PITCHER_ROLES + ["野手未配置", "投手未配置"]
 
 MAX_BATTERS = 9
-MAX_PITCHERS = 13
-MAX_ROSTER = 22
+MAX_PITCHERS = 12
+MAX_ROSTER = 21
 MAX_STARTERS = 6
 
 
@@ -119,7 +119,7 @@ class DraftManager:
 
         bat_cnt, pit_cnt, tot_cnt = self.team_counts(team)
         if tot_cnt >= MAX_ROSTER:
-            return False, f"{team} は既に22人に達しています。"
+            return False, f"{team} は既に21人に達しています。"
 
         if player_name in self.players_by_name:
             actual_kind = self.player_kind[player_name]
@@ -131,7 +131,7 @@ class DraftManager:
         if actual_kind == "野手" and bat_cnt >= MAX_BATTERS:
             return False, f"{team} は既に野手9人枠が満員です。"
         if actual_kind == "投手" and pit_cnt >= MAX_PITCHERS:
-            return False, f"{team} は既に投手13人枠が満員です。"
+            return False, f"{team} は既に投手12人枠が満員です。"
         if actual_kind == "投手" and slot == "先発" and self.starter_count(team) >= MAX_STARTERS:
             return False, f"{team} は先発登録上限({MAX_STARTERS}人)に達しています。"
 
@@ -555,7 +555,7 @@ class DraftManager:
         parts = []
         for t in TEAMS:
             b, p, tot = self.team_counts(t)
-            parts.append(f"{t}: 野{b}/9・投{p}/13(計{tot}/22)")
+            parts.append(f"{t}: 野{b}/9・投{p}/12(計{tot}/21)")
         return " / ".join(parts)
 
     def format_round_display(
@@ -586,7 +586,7 @@ class DraftManager:
 
         out.append("\n**④ 次巡のAI固定ハッシュと指名要求**")
         if self.state["completed"]:
-            out.append("全22巡（132人）のドラフトが完了しました。")
+            out.append("全21巡（126人）のドラフトが完了しました。")
         else:
             missing = "・".join(self.missing_batter_positions("自分")) or "なし"
             if is_repick_for_human:

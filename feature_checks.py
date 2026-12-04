@@ -62,13 +62,13 @@ def run_feature_checks(trials=5):
                 assert dm.state['pending_commit_hash']!=h and dm.state['history']==history
                 snap=copy.deepcopy(dm.bundle());clone.restore(snap);clone.prepare();assert clone.bundle()==snap
                 midmove=True
-        dm.audit();assert len(dm.state['acquired'])==132
+        dm.audit();assert len(dm.state['acquired'])==126
         for t in TEAMS:
             r=dm.state['rosters'][t]
-            assert dm.team_counts(t)==(9,13,22)
-            assert len(r['先発'])==6 and (len(r['中継ぎ']),len(r['抑え'])) in [(6,1),(5,2)]
+            assert dm.team_counts(t)==(9,12,21)
+            assert len(r['先発'])==6 and (len(r['中継ぎ']),len(r['抑え']))==(5,1)
         hashes+=len(dm.state['history'])
-    checks.append(f'{trials} drafts, 132 players, 6 starters + 5 relievers + 1 closer + 1 relief/closer flex each team; mid-draft swap/commit/reload')
+    checks.append(f'{trials} drafts, 126 players, 6 starters + 5 relievers + 1 closer each team; mid-draft swap/commit/reload')
     oldhistory=copy.deepcopy(dm.state['history']);names=dm.state['rosters']['自分']['野手'];a,b=names['捕手'],names['DH']
     dm.move_player('自分',a,'DH',confirm_outside=True)
     assert dm.state['rosters']['自分']['野手']['DH']==a and dm.state['rosters']['自分']['野手']['捕手']==b

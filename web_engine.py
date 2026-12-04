@@ -23,7 +23,7 @@ class WebDraft(ManagementMixin, DraftManager):
         self.state['external_verified'] = {}
         self.state['position_changes'] = []
         self.state['lineups'] = {}
-        self.state['pitcher_plan'] = {'先発':6,'中継ぎ':5,'抑え':1,'自由':1}
+        self.state['pitcher_plan'] = {'先発':6,'中継ぎ':5,'抑え':1}
         if hasattr(self, 'remaining'):
             self.remaining = {n: p for n, p in self.players_by_name.items() if self.is_available(n)}
 
@@ -32,14 +32,14 @@ class WebDraft(ManagementMixin, DraftManager):
 
     def pitcher_roles(self, team):
         r=self.state['rosters'][team];count=self.team_counts(team)[1]
-        if count>=13:return []
+        if count>=12:return []
         target={'先発':6,'中継ぎ':5,'抑え':1}
         deficits={s:max(0,n-len(r[s])) for s,n in target.items()}
         allowed=[]
         for s in PITCHER_ROLES:
             if s=='先発' and len(r[s])>=6:continue
             after=sum(max(0,n-len(r[k])-(k==s)) for k,n in target.items())
-            if after<=12-count:allowed.append(s)
+            if after<=11-count:allowed.append(s)
         # Existing saves / explicit manual changes can violate the base plan. Fill what remains.
         if not allowed:
             allowed=[s for s in PITCHER_ROLES if deficits[s]==max(deficits.values()) and (s!='先発' or len(r[s])<6)]
@@ -69,7 +69,7 @@ class WebDraft(ManagementMixin, DraftManager):
                 ok,payload,_=self.verify_and_reveal_commit()
                 frozen=payload.get('picks',{}).get(team,{}) if ok else {}
                 if frozen.get('player')!=player_name or frozen.get('slot')!=slot:
-                    return False, '先発6・中継ぎ5・抑え1＋自由1を埋めるため、別の投手役割を選んでください。'
+                    return False, '先発6・中継ぎ5・抑え1を埋めるため、別の投手役割を選んでください。'
             if slot is not None:
                 if slot not in p['用途別最高版']:
                     return False, 'この選手の登録可能な配置ではありません。'
@@ -213,7 +213,7 @@ class WebDraft(ManagementMixin, DraftManager):
                 a.setdefault('player_snapshot',copy.deepcopy(next((p for p in self.db['players'] if p['name']==n),None)))
             self.state.setdefault('position_changes',[])
             self.state.setdefault('lineups',{})
-            self.state.setdefault('pitcher_plan',{'先発':6,'中継ぎ':5,'抑え':1,'自由':1})
+            self.state.setdefault('pitcher_plan',{'先発':6,'中継ぎ':5,'抑え':1})
             self.refresh_database()
             secret = bundle.get('secret')
             if secret is not None:
@@ -238,14 +238,14 @@ class WebDraft(ManagementMixin, DraftManager):
     def audit(self):
         s = self.state
         assert set(s['rosters']) == set(TEAMS)
-        assert 1 <= s['round'] <= 22 and 1 <= s['attempt'] <= 6
+        assert 1 <= s['round'] <= 21 and 1 <= s['attempt'] <= 6
         seen = []
         for t in TEAMS:
             b,p,total = self.team_counts(t)
-            assert b <= 9 and p <= 13 and self.starter_count(t) <= 6
+            assert b <= 9 and p <= 12 and self.starter_count(t) <= 6
             assert total in (s['round']-1, s['round'])
             if s['completed']:
-                assert (b,p,total) == (9,13,22)
+                assert (b,p,total) == (9,12,21)
             roster = s['rosters'][t]
             for slot in BATTER_POSITIONS + PITCHER_ROLES + ['野手未配置','投手未配置']:
                 ns = [roster['野手'][slot]] if slot in BATTER_POSITIONS else roster[slot]
@@ -297,7 +297,7 @@ class WebDraft(ManagementMixin, DraftManager):
                 round_done=set()
             else:
                 expected_attempt+=1
-        assert s['completed'] == (expected_round==23)
+        assert s['completed'] == (expected_round==22)
         if not s['completed']:
             assert (s['round'],s['attempt']) == (expected_round,expected_attempt)
         assert won == {n:a['team'] for n,a in s['acquired'].items()}

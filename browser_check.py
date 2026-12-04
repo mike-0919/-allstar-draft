@@ -26,8 +26,8 @@ def browser_check():
             dm.prepare()
             report['pick_ms'].append(round((time.perf_counter()-before)*1000,2))
         dm.audit()
-        assert len(dm.state['acquired'])==132
-        assert all(dm.team_counts(t)==(9,13,22) and dm.starter_count(t)<=6 for t in TEAMS)
+        assert len(dm.state['acquired'])==126
+        assert all(dm.team_counts(t)==(9,12,21) and dm.starter_count(t)<=6 for t in TEAMS)
         for h in dm.state['history']:
             assert hashlib.sha256(h['raw_commit_json'].encode()).hexdigest()==h['commit_hash']
         report['hashes']+=len(dm.state['history'])

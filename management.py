@@ -257,11 +257,11 @@ class ManagementMixin:
         # Unknown unassigned batters already occupy a batter count, so do not require extra picks for those slots.
         if not any(self.state['rosters'][t]['野手未配置'] for t in TEAMS) and not all(match(i,set()) for i in range(len(slots))):
             raise ValueError('この変更では残りの野手枠を6球団分埋められません。候補を追加してから変更してください。')
-        if sum(self.player_kind[n]=='投手' for n in self.remaining)<sum(13-self.team_counts(t)[1] for t in TEAMS):
+        if sum(self.player_kind[n]=='投手' for n in self.remaining)<sum(12-self.team_counts(t)[1] for t in TEAMS):
             raise ValueError('残りの投手候補が不足します。')
         fresh=[p for p in self.db['players'] if not p.get('disabled') and p['name'] not in self.excluded]
-        if sum(p['versions'][0]['評価']['種別']=='投手' for p in fresh)<78:
-            raise ValueError('新規ドラフトに必要な投手78人を残してください。')
+        if sum(p['versions'][0]['評価']['種別']=='投手' for p in fresh)<72:
+            raise ValueError('新規ドラフトに必要な投手72人を残してください。')
         slots=[(t,s) for t in TEAMS for s in BAT];used={}
         pool=[p for p in fresh if p['versions'][0]['評価']['種別']=='野手']
         if not all(match(i,set()) for i in range(54)):
