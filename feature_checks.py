@@ -1,7 +1,7 @@
 """Independent feature checks, usable in CPython and Pyodide; never touches browser IndexedDB."""
 import copy, hashlib, json, os, random, time
 from web_engine import WebDraft
-from draft_manager import TEAMS, BATTER_POSITIONS
+from draft_manager import TEAMS, BATTER_POSITIONS, expanded_slots
 from management import fingerprint
 from lineup import set_lineups, advance, profile, expected_game
 
@@ -76,7 +76,7 @@ def run_feature_checks(trials=5):
     # Find a non-suited destination to prove warning acknowledgment is enforced.
     for n,item in dm.state['acquired'].items():
         if item['team']=='自分' and item['kind']=='野手':
-            v=dm.effective_version(n);outside=next((s for s in BATTER_POSITIONS if s not in v['slots'] and s!=item['slot']),None)
+            v=dm.effective_version(n);outside=next((s for s in BATTER_POSITIONS if s not in expanded_slots(v) and s!=item['slot']),None)
             if outside:
                 rejects(lambda:dm.move_player('自分',n,outside))
                 dm.move_player('自分',n,outside,confirm_outside=True);break

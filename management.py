@@ -1,6 +1,14 @@
 """Local database editing and roster management; standard library only."""
 import copy, hashlib, json, math, re
-from draft_manager import TEAMS, BATTER_POSITIONS as BAT, PITCHER_ROLES as PIT, declared_eligible
+from draft_manager import TEAMS, BATTER_POSITIONS as BAT, PITCHER_ROLES as PIT, declared_eligible, expanded_slots, OUTFIELD, PITCH_LEVELS, pitcher_aptitude, aptitude_adjustment, position_rating
+
+def validate_pitcher_levels(v):
+    levels=v.get('pitcher_aptitudes',{})
+    if not isinstance(levels,dict) or any(s not in PIT or level not in (*PITCH_LEVELS,None) for s,level in levels.items()):
+        raise ValueError('投手適性は適性なし・小適性・本適性（不明はnull）で設定してください。')
+    for s,level in levels.items():
+        if level is not None and ((level!='適性なし') != (s in v.get('slots',[]))):
+            raise ValueError('投手の適性段階と登録適性が一致していません。')
 
 BAT_STATS = {'弾道':(1,4),'ミート':(0,100),'パワー':(0,100),'走力':(0,100),'肩力':(0,100),'守備力':(0,100),'捕球':(0,100)}
 PIT_STATS = {'球速':(80,175),'コントロール':(0,100),'スタミナ':(0,100),'総変化量':(0,42)}
@@ -27,6 +35,25 @@ def number(value, low, high, label):
         raise ValueError(f'{label} は {low}～{high} の数値にしてください。')
     return float(value)
 
+def validate_partial_saved_version(v,kind,original):
+    """Restore known incomplete legacy records without inventing stats or rescoring.
+
+    A corrected aptitude baseline must not make an otherwise valid old edited save
+    unreadable. Only fields already missing in that known base version may be absent.
+    New/edited database imports still use the regular recalculation path.
+    """
+    if not isinstance(v.get('version'),str) or not 1<=len(v['version'].strip())<=120:raise ValueError('収録版名が不正です。')
+    for k,limits in (BAT_STATS if kind=='野手' else PIT_STATS).items():
+        value=v.get('stats',{}).get(k)
+        if value is None and original.get('stats',{}).get(k) is None:continue
+        number(value,*limits,k)
+    slots=v.get('slots');allowed=BAT+['外野手'] if kind=='野手' else PIT
+    if not isinstance(slots,list) or not slots or any(s not in allowed for s in slots):raise ValueError('保存された適性が不正です。')
+    abilities=v.get('special_abilities',[])
+    if not isinstance(abilities,list) or len(abilities)>100 or any(not isinstance(a,str) or len(a)>80 for a in abilities):raise ValueError('特殊能力が不正です。')
+    if v.get('bats','不明') not in ('右','左','両','不明'):raise ValueError('打席が不正です。')
+    return copy.deepcopy(v)
+
 def evaluate_version(v,kind):
     """Explicit editable heuristic, not a calibrated game simulator or hidden original formula."""
     v=copy.deepcopy(v)
@@ -42,8 +69,12 @@ def evaluate_version(v,kind):
     abilities=list(dict.fromkeys(a.strip().replace('◯','○') for a in abilities if a.strip()))
     v['special_abilities']=abilities
     slots=v.get('slots',[])
-    if not isinstance(slots,list) or not slots or any(x not in (BAT if kind=='野手' else PIT) for x in slots):
+    if not isinstance(slots,list) or not slots or any(x not in (BAT+['外野手'] if kind=='野手' else PIT) for x in slots):
         raise ValueError('種別に合ったポジション適性を1つ以上設定してください。')
+    if kind=='投手':validate_pitcher_levels(v)
+    if kind=='野手' and any(s in OUTFIELD for s in slots):
+        slots=[s for s in slots if s not in OUTFIELD]+(['外野手'] if '外野手' not in slots else [])
+    if v.get('role') in OUTFIELD:v['role']='外野手'
     v['slots']=list(dict.fromkeys(slots))
     if kind=='野手' and 'DH' not in v['slots']:v['slots'].append('DH')
     v['role']=v.get('role') if v.get('role') in v['slots'] else v['slots'][0]
@@ -57,8 +88,8 @@ def evaluate_version(v,kind):
         offense=.72*hit+.28*power+bonus(HIT_AB)
         defense=.52*s['守備力']+.25*s['肩力']+.23*s['捕球']+bonus(DEF_AB)
         dw=dict(zip(BAT,[.40,.12,.31,.22,.37,.17,.32,.22,0]))
-        for slot in v['slots']:
-            sub=0 if slot==v['role'] or (slot in ['左翼','中堅','右翼'] and v['role'] in ['左翼','中堅','右翼']) else 5
+        for slot in expanded_slots(v):
+            sub=0 if slot==v['role'] or (slot in OUTFIELD and v['role']=='外野手') else 5
             point=(1-dw[slot]-.06)*offense+dw[slot]*(defense-sub)+.06*s['走力']
             if slot=='捕手':point+=bonus(CATCH_AB)
             positions[slot]={'点':round(point,2),'適性':'ユーザー設定'}
@@ -89,13 +120,16 @@ def reindex(db):
     for p in db['players']:
         best={}
         for v in p['versions']:
-            for slot,e in v['評価']['配置別'].items():
+            for slot in dict.fromkeys([*v['評価']['配置別'],*expanded_slots(v)]):
                 if not declared_eligible(v, slot):continue
-                if slot not in best or e['点']>best[slot]['点']:
-                    best[slot]={'点':e['点'],'版':v['version'],'適性':e.get('適性',v.get('適性確度','不明'))}
+                e=position_rating(v,slot)
+                comparison=e['点']+aptitude_adjustment(v,slot)
+                if slot not in best or comparison>best[slot]['AI比較点']:
+                    best[slot]={'点':e['点'],'AI比較点':comparison,'適性補正':aptitude_adjustment(v,slot),'版':v['version'],
+                                '適性':e.get('適性',v.get('適性確度','不明')),'投手適性段階':pitcher_aptitude(v,slot) if slot in PIT else None}
         all_best[p['name']]=best
     for slot in BAT+PIT:
-        candidates=sorted([(all_best[p['name']][slot]['点'],p['name']) for p in players if slot in all_best[p['name']]],reverse=True)
+        candidates=sorted([(all_best[p['name']][slot]['AI比較点'],p['name']) for p in players if slot in all_best[p['name']]],reverse=True)
         # Seven teams' first choice for batters; new 36/30/6 league pitcher base demand.
         demand={'先発':36,'中継ぎ':30,'抑え':6}.get(slot,6)
         replacement=candidates[min(demand,len(candidates)-1)][0] if candidates else 0
@@ -103,7 +137,7 @@ def reindex(db):
         for p in db['players']:
             b=all_best[p['name']].get(slot)
             if b is None:continue
-            rank=ranks.get(p['name'],len(candidates)+1);diff=b['点']-replacement
+            rank=ranks.get(p['name'],len(candidates)+1);diff=b['AI比較点']-replacement
             perf=next((label for threshold,label in [(.04,'S'),(.14,'A'),(.35,'B'),(.65,'C'),(.85,'D')] if rank/max(1,len(candidates))<=threshold),'E')
             val=next((label for threshold,label in [(11,'S'),(7,'A'),(3,'B'),(0,'C'),(-5,'D')] if diff>=threshold),'E')
             b.update(順位=rank,母数=len(candidates),性能ランク=perf,代替水準差=round(diff,2),ドラフト価値ランク=val)
@@ -141,12 +175,16 @@ def validate_catalog(db,base,recalculate=False):
             if k not in ('野手','投手') or (kind and kind!=k) or (n=='大谷翔平' and k!='投手'):raise ValueError('同一人物の種別は統一してください。大谷翔平は投手です。')
             kind=k
             original=next((x for bp in base['players'] if bp['name']==n for x in bp['versions'] if x['version']==v.get('version')),None)
-            unchanged=original is not None and all(v.get(key)==original.get(key) for key in ('stats','special_abilities','slots','role','bats'))
+            if k=='投手':validate_pitcher_levels(v)
+            unchanged=original is not None and all(v.get(key)==original.get(key) for key in ('stats','special_abilities','slots','role','bats','pitcher_aptitudes'))
             # The supplied database contains documented missing values with estimated evaluations.
             # Retain those official-input estimates; new or edited versions require complete numeric inputs.
             legacy=any(x['name']==n and x['version']==v.get('version') and
                        x['before_sha256']==fingerprint(v) for x in base.get('aptitude_patches',[]))
-            evaluated=copy.deepcopy(v if legacy else original) if unchanged or legacy else evaluate_version(v,k)
+            if unchanged or legacy:evaluated=copy.deepcopy(v if legacy else original)
+            elif not recalculate and original and any(original.get('stats',{}).get(key) is None for key in (BAT_STATS if k=='野手' else PIT_STATS)):
+                evaluated=validate_partial_saved_version(v,k,original)
+            else:evaluated=evaluate_version(v,k)
             if evaluated['version'] in names:raise ValueError('同一人物の版名が重複しています。')
             names.add(evaluated['version'])
             if recalculate:vs[i]=evaluated
@@ -190,7 +228,7 @@ class ManagementMixin:
         for n,slot in [(name,target)]+([(other,source)] if other else []):
             item=self.state['acquired'][n];p=self.players_by_name.get(n)
             v=next((v for v in p['versions'] if v['version']==item['version']),None) if p else None
-            if not v or slot not in v.get('slots',[]):outside.append(n+' → '+slot)
+            if not v or slot not in expanded_slots(v) or (slot in PIT and pitcher_aptitude(v,slot)=='適性なし'):outside.append(n+' → '+slot)
         if outside and not confirm_outside:raise ValueError('適性外配置の確認が必要です：'+'、'.join(outside))
         changes=[(name,source,target)]+([(other,target,source)] if other else [])
         for n,fr,to in changes:

@@ -28,11 +28,38 @@ MAX_STARTERS = 6
 
 
 
+OUTFIELD = ['左翼','中堅','右翼']  # Saved roster keys; one shared outfielder aptitude.
+PITCH_LEVELS = ('適性なし','小適性','本適性')
+
+def expanded_slots(version):
+    slots=list(version.get('slots',[])) if version else []
+    has_outfield='外野手' in slots or any(s in OUTFIELD for s in slots)
+    return [s for s in slots if s!='外野手' and s not in OUTFIELD] + (OUTFIELD if has_outfield else [])
+
+def position_rating(version,slot):
+    ratings=version.get('評価',{}).get('配置別',{})
+    rating=ratings.get(slot)
+    # Legacy user edits may have a score for just one outfield location.
+    # Reuse it for the shared aptitude without rewriting the user's saved scores.
+    if slot in OUTFIELD and slot in expanded_slots(version) and (rating is None or rating.get('適性')=='適性外・未掲載'):
+        return next((ratings[s] for s in OUTFIELD if s in ratings and ratings[s].get('適性')!='適性外・未掲載'),None)
+    return rating
+
+def pitcher_aptitude(version,slot):
+    level=version.get('pitcher_aptitudes',{}).get(slot)
+    if level in PITCH_LEVELS:return level
+    return '段階未確認' if slot in expanded_slots(version) else '適性なし'
+
+def aptitude_adjustment(version,slot):
+    # An explicit AI comparison heuristic, not an asserted in-game stat penalty.
+    return -3.0 if slot in PITCHER_ROLES and pitcher_aptitude(version,slot)=='小適性' else 0.0
+
 def declared_eligible(version, slot):
     """Enforce version-specific declared slots; never upgrades their evidence status."""
-    if not version or slot not in version.get('slots', []):
+    if not version or slot not in expanded_slots(version):
         return False
-    rating = version.get('評価', {}).get('配置別', {}).get(slot)
+    if slot in PITCHER_ROLES and pitcher_aptitude(version,slot)=='適性なし':return False
+    rating = position_rating(version,slot)
     return rating is not None and rating.get('適性') != '適性外・未掲載'
 
 class DraftManager:
@@ -180,7 +207,7 @@ class DraftManager:
                 if pos not in usage:
                     continue
                 u = usage[pos]
-                base_pt = u["点"]
+                base_pt = u.get('AI比較点',u['点'])
                 dv_diff = u["代替水準差"]
                 # 希少ポジション緊急度（残存上位層が薄い捕・遊・二を残り野手枠が少ないときに重視）
                 scarcity_bonus = 0.0
@@ -236,9 +263,9 @@ class DraftManager:
                 batting_value = selected_version['評価'].get('二刀流打撃参考評価', {}).get('DH換算点', 0)
                 role_bonus += min(4.5, max(0.0, (batting_value - 75.0) * .22))
 
-                # 適性外は少し慎重に（ただし先発型の中継ぎ転用は許容）
-                if u["適性"] == "適性外・未掲載":
-                    role_bonus -= 1.0
+                # Aptitude-none has already been excluded; small aptitude is reflected
+                # separately from the unchanged original ability score.
+                base_pt = u.get('AI比較点',u['点'])
 
                 noise = rng.gauss(0, 1.8)
                 score = base_pt * (1.0 - value_weight * 0.3) + (dv_diff + 70.0) * (value_weight * 0.3) + role_bonus + noise
@@ -248,7 +275,7 @@ class DraftManager:
                         "kind": "投手",
                         "slot": role,
                         "version": u["版"],
-                        "raw_point": base_pt,
+                        "raw_point": u['点'],
                         "dv_rank": u["ドラフト価値ランク"],
                         "perf_rank": u["性能ランク"],
                         "score": score,
@@ -288,6 +315,9 @@ class DraftManager:
                 f"{top['version']}の{top['slot']}評価{top['raw_point']}点(性能{top['perf_rank']}/価値{top['dv_rank']})を採用。"
                 f"残存層による補正{getattr(self, 'pressure', {}).get(top['slot'], 0):.2f}点、候補{len(cands)}人を比較。"
             )
+            if top['kind']=='投手':
+                v=next(v for v in self.players_by_name[top['name']]['versions'] if v['version']==top['version'])
+                reason+=f" 投手適性：{pitcher_aptitude(v,top['slot'])}。AI比較補正{aptitude_adjustment(v,top['slot']):g}点（実機の能力低下率ではありません）。"
             ai_picks[team] = {
                 "player": top["name"],
                 "version": top["version"],
