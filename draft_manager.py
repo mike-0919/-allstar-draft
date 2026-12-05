@@ -29,7 +29,7 @@ MAX_STARTERS = 6
 
 
 OUTFIELD = ['左翼','中堅','右翼']  # Saved roster keys; one shared outfielder aptitude.
-PITCH_LEVELS = ('適性なし','小適性','本適性')
+PITCH_LEVELS = ('適性なし','小適性','本適性','未確認')
 
 def expanded_slots(version):
     slots=list(version.get('slots',[])) if version else []
@@ -48,17 +48,18 @@ def position_rating(version,slot):
 def pitcher_aptitude(version,slot):
     level=version.get('pitcher_aptitudes',{}).get(slot)
     if level in PITCH_LEVELS:return level
-    return '段階未確認' if slot in expanded_slots(version) else '適性なし'
+    # Missing/legacy-null data is unknown, never inferred from role or stamina.
+    return '未確認'
 
 def aptitude_adjustment(version,slot):
-    # An explicit AI comparison heuristic, not an asserted in-game stat penalty.
-    return -3.0 if slot in PITCHER_ROLES and pitcher_aptitude(version,slot)=='小適性' else 0.0
+    # Eligibility is binary. No amount of score can buy eligibility.
+    return 0.0
 
 def declared_eligible(version, slot):
     """Enforce version-specific declared slots; never upgrades their evidence status."""
     if not version or slot not in expanded_slots(version):
         return False
-    if slot in PITCHER_ROLES and pitcher_aptitude(version,slot)=='適性なし':return False
+    if slot in PITCHER_ROLES and pitcher_aptitude(version,slot)!='本適性':return False
     rating = position_rating(version,slot)
     return rating is not None and rating.get('適性') != '適性外・未掲載'
 
@@ -75,6 +76,9 @@ class DraftManager:
 
         with open(self.db_path, "r", encoding="utf-8") as f:
             self.db = json.load(f)
+
+        from valuation import revalue
+        revalue(self.db)
 
         self.excluded = set(self.db.get("excluded", []))
         self.allowlist = set(self.db.get("named_allowlist", []))
@@ -197,89 +201,15 @@ class DraftManager:
                                             if v['version'] == u['版']), None), slot)}
         best_choice = None
 
-        # 各GMはその場その場で「純粋性能重視」と「希少性(ドラフト価値)重視」のバランスを揺らがせる
-        # （固定方針を持たず、巡目や編成に応じて柔軟に変化）
-        value_weight = rng.uniform(0.35, 0.75)
-
-        if kind == "野手":
-            # 未充足ポジションの中で適性のあるものを評価
-            for pos in missing_pos:
-                if pos not in usage:
-                    continue
-                u = usage[pos]
-                base_pt = u.get('AI比較点',u['点'])
-                dv_diff = u["代替水準差"]
-                # 希少ポジション緊急度（残存上位層が薄い捕・遊・二を残り野手枠が少ないときに重視）
-                scarcity_bonus = 0.0
-                if pos in ("捕手", "遊撃", "二塁"):
-                    scarcity_bonus += 2.5 if rem_bat <= 4 else 1.0
-                if rem_bat == 1:
-                    scarcity_bonus += 8.0  # 最後の野手枠は確実に埋める
-
-                # 多少の非合理性・個性（ノイズ）を許容しつつ、極端に弱い選手の早期指名は抑制
-                noise = rng.gauss(0, 1.8)
-                score = base_pt * (1.0 - value_weight * 0.3) + (dv_diff + 70.0) * (value_weight * 0.3) + scarcity_bonus + noise
-                if best_choice is None or score > best_choice["score"]:
-                    best_choice = {
-                        "name": name,
-                        "kind": "野手",
-                        "slot": pos,
-                        "version": u["版"],
-                        "raw_point": base_pt,
-                        "dv_rank": u["ドラフト価値ランク"],
-                        "perf_rank": u["性能ランク"],
-                        "score": score,
-                    }
-        else:
-            # 投手
-            allowed_roles = ["中継ぎ", "抑え"]
-            if sp_cnt < MAX_STARTERS:
-                allowed_roles.append("先発")
-            for role in allowed_roles:
-                if role not in usage:
-                    continue
-                u = usage[role]
-                base_pt = u["点"]
-                dv_diff = u["代替水準差"]
-
-                role_bonus = 0.0
-                # 先発がまだ少ないときは先発をやや優先（ただし強制ではない）
-                if role == "先発":
-                    if sp_cnt < 4:
-                        role_bonus += 2.0
-                    elif sp_cnt == 5:
-                        role_bonus -= 1.0
-                elif role == "抑え":
-                    if cl_cnt == 0 and u["適性"] != "適性外・未掲載":
-                        role_bonus += 1.5
-                    elif cl_cnt >= 1:
-                        role_bonus -= 2.5
-                elif role == "中継ぎ":
-                    if sp_cnt >= 5 and rp_cnt < 5:
-                        role_bonus += 1.5
-
-                # DBに記録された版別打撃能力だけを参照（知名度による加点なし）。
-                selected_version = next(v for v in p['versions'] if v['version'] == u['版'])
-                batting_value = selected_version['評価'].get('二刀流打撃参考評価', {}).get('DH換算点', 0)
-                role_bonus += min(4.5, max(0.0, (batting_value - 75.0) * .22))
-
-                # Aptitude-none has already been excluded; small aptitude is reflected
-                # separately from the unchanged original ability score.
-                base_pt = u.get('AI比較点',u['点'])
-
-                noise = rng.gauss(0, 1.8)
-                score = base_pt * (1.0 - value_weight * 0.3) + (dv_diff + 70.0) * (value_weight * 0.3) + role_bonus + noise
-                if best_choice is None or score > best_choice["score"]:
-                    best_choice = {
-                        "name": name,
-                        "kind": "投手",
-                        "slot": role,
-                        "version": u["版"],
-                        "raw_point": u['点'],
-                        "dv_rank": u["ドラフト価値ランク"],
-                        "perf_rank": u["性能ランク"],
-                        "score": score,
-                    }
+        slots=missing_pos if kind=='野手' else (self.pitcher_roles(team) if hasattr(self,'pitcher_roles') else [s for s,n in [('先発',6),('中継ぎ',5),('抑え',1)] if len(self.state['rosters'][team][s])<n])
+        # Same formula and noise distribution for every team and every person.
+        for slot in slots:
+            u=usage.get(slot)
+            if u is None:continue
+            score=u['点']+.6*u['代替水準差']+rng.gauss(0,1.2)
+            if best_choice is None or score>best_choice['score']:
+                best_choice={'name':name,'kind':kind,'slot':slot,'version':u['版'],
+                    'raw_point':u['点'],'dv_rank':u['ドラフト価値ランク'],'perf_rank':u['性能ランク'],'score':score}
 
         return best_choice
 
@@ -303,7 +233,7 @@ class DraftManager:
                     cands.append(c)
 
             if not cands:
-                raise RuntimeError(f"{team} に指名可能な候補が見つかりません。")
+                raise ValueError(f"{team} に指名可能な候補がありません。残る枠と版別の本適性を確認してください。小適性・適性なし・未確認への代用はしません。")
 
             cands.sort(key=lambda x: x["score"], reverse=True)
             top = cands[0]
@@ -317,7 +247,7 @@ class DraftManager:
             )
             if top['kind']=='投手':
                 v=next(v for v in self.players_by_name[top['name']]['versions'] if v['version']==top['version'])
-                reason+=f" 投手適性：{pitcher_aptitude(v,top['slot'])}。AI比較補正{aptitude_adjustment(v,top['slot']):g}点（実機の能力低下率ではありません）。"
+                reason+=f" 投手適性：{pitcher_aptitude(v,top['slot'])}。選択した版の本適性だけを候補にしています。"
             ai_picks[team] = {
                 "player": top["name"],
                 "version": top["version"],
@@ -331,6 +261,11 @@ class DraftManager:
     # --- SHA-256 事前固定・照合 ---
     def commit_ai_picks(self, ai_picks: Dict[str, dict], round_num: Optional[int] = None, attempt: Optional[int] = None) -> str:
         """AI指名をnonce付きJSONバイト列として非公開ファイルに保存し、SHA-256ハッシュを返す。"""
+        for team,pk in ai_picks.items():
+            p=self.players_by_name.get(pk.get('player'))
+            v=next((v for v in p['versions'] if v['version']==pk.get('version')),None) if p else None
+            if not declared_eligible(v,pk.get('slot')):
+                raise ValueError('AI事前固定を拒否：選択版の本適性・守備適性がありません。')
         r_num = round_num if round_num is not None else self.state["round"]
         att = attempt if attempt is not None else self.state["attempt"]
         payload = {
@@ -372,6 +307,11 @@ class DraftManager:
     # --- 指名確定・競合抽選 ---
     def _assign_player(self, team: str, player_name: str, version: str, kind: str, slot: str, round_num: int) -> str:
         """球団のロスターに選手を登録し、最終配置スロットを返す。"""
+        p=self.players_by_name.get(player_name)
+        if p:
+            v=next((v for v in p['versions'] if v['version']==version),None)
+            if not declared_eligible(v,slot):
+                raise ValueError('自動配置できません：選択版の本適性・守備適性を確認してください。')
         r = self.state["rosters"][team]
         final_slot = slot
         if kind == "野手":
@@ -446,6 +386,10 @@ class DraftManager:
         for t, pk in all_picks.items():
             if t == "自分":
                 continue
+            p=self.players_by_name.get(pk['player'])
+            v=next((v for v in p['versions'] if v['version']==pk.get('version')),None) if p else None
+            if not declared_eligible(v,pk.get('slot')):
+                raise ValueError('AI指名を拒否：選択版の本適性・守備適性がありません。')
             valid, msg = self.validate_pick(t, pk["player"], kind=pk["kind"], slot=pk["slot"])
             if not valid:
                 raise ValueError(f"AI指名エラー({t}): {msg}")

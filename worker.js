@@ -5,9 +5,9 @@ const runtimeURL = 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
 async function start() {
   importScripts(runtimeURL + 'pyodide.js');
   py = await loadPyodide({indexURL: runtimeURL});
-  const files = ['draft_manager.py', 'web_engine.py', 'management.py', 'lineup.py', 'allstar_2026_improved_database_v3.json', 'browser_check.py', 'feature_checks.py'];
+  const files = ['valuation.py', 'draft_manager.py', 'web_engine.py', 'management.py', 'lineup.py', 'allstar_2026_improved_database_v3.json', 'browser_check.py', 'feature_checks.py'];
   await Promise.all(files.map(async name => {
-    const res = await fetch(new URL(name+'?v=manual17-20261205', self.location.href),{cache:'no-cache'});
+    const res = await fetch(new URL(name+'?v=final-aptitude-20261205', self.location.href),{cache:'no-cache'});
     if (!res.ok) throw new Error(name + ' の読み込みに失敗しました (' + res.status + ')');
     py.FS.writeFile(name, new Uint8Array(await res.arrayBuffer()));
   }));

@@ -99,7 +99,7 @@ class WebDraft(ManagementMixin, DraftManager):
             version = pk.get('version') or p['用途別最高版'].get(slot, {}).get('版')
             v = next((v for v in p['versions'] if v['version'] == version), None)
             if not declared_eligible(v, slot):
-                raise ValueError('この版の登録適性にない配置です。適性未確認の場合は資料を確認してから編集してください。')
+                raise ValueError('この版では指名できません。投手は選んだ役割の本適性のみ可。小適性・適性なし・未確認は対象外です。')
             pk.update(slot=slot, version=version)
         else:
             pk.setdefault('slot', str(pk.get('kind')) + '未配置')
@@ -124,13 +124,16 @@ class WebDraft(ManagementMixin, DraftManager):
 
     def decide_ai_picks(self, teams_to_pick=None):
         # Only public, already acquired information is used. No current pick lookahead.
+        from valuation import group
         self.pressure = {}
-        for pos in BATTER_POSITIONS:
-            pts = sorted([p['用途別最高版'][pos]['点'] for p in self.remaining.values()
-                          if pos in p['用途別最高版'] and self.player_kind[p['name']] == '野手'], reverse=True)
-            demand = sum(pos in self.missing_batter_positions(t) for t in TEAMS)
-            gap = pts[0] - pts[min(demand, len(pts)-1)] if pts else 0
-            self.pressure[pos] = min(5.0, max(0.0, gap * .3))
+        for pos in BATTER_POSITIONS+PITCHER_ROLES:
+            if pos in PITCHER_ROLES:
+                targets={'先発':6,'中継ぎ':5,'抑え':1}
+                demand=sum(max(0,targets[pos]-len(self.state['rosters'][t][pos])) for t in TEAMS)
+            else:demand=sum(sum(group(s)==group(pos) for s in self.missing_batter_positions(t)) for t in TEAMS)
+            pts=sorted([p['用途別最高版'][pos]['点'] for p in self.remaining.values() if pos in p['用途別最高版']],reverse=True)
+            gap=pts[0]-pts[min(demand,len(pts)-1)] if pts and demand else 0
+            self.pressure[pos]=min(3.0,max(0.0,gap*.15))
         return super().decide_ai_picks(teams_to_pick)
 
     def _candidate_score_for_team(self, team, p, rng):
@@ -145,7 +148,9 @@ class WebDraft(ManagementMixin, DraftManager):
         result = super()._assign_player(*args, **kwargs)
         a=self.state['acquired'][args[1]]
         a['draft_slot']=a['slot']
-        a['player_snapshot']=copy.deepcopy(self.players_by_name.get(args[1]))
+        # Preserve source versions, not redundant recomputable score explanations.
+        player=self.players_by_name.get(args[1])
+        a['player_snapshot']=copy.deepcopy({k:v for k,v in player.items() if k!='版別評価'}) if player else None
         if hasattr(self, 'remaining'):
             self.remaining.pop(args[1], None)
         return result
@@ -185,6 +190,7 @@ class WebDraft(ManagementMixin, DraftManager):
         # On reload keep the published commitment byte-for-byte, including empty AI picks.
         if self.pending_aptitude_issues():
             return
+        if not self.state['completed']:self.ensure_pool()
         while not self.state['completed']:
             active = self.active_teams()
             if not self.state['pending_commit_hash']:
