@@ -27,6 +27,14 @@ MAX_ROSTER = 21
 MAX_STARTERS = 6
 
 
+
+def declared_eligible(version, slot):
+    """Enforce version-specific declared slots; never upgrades their evidence status."""
+    if not version or slot not in version.get('slots', []):
+        return False
+    rating = version.get('評価', {}).get('配置別', {}).get(slot)
+    return rating is not None and rating.get('適性') != '適性外・未掲載'
+
 class DraftManager:
     def __init__(
         self,
@@ -157,7 +165,9 @@ class DraftManager:
         rp_cnt = len(self.state["rosters"][team]["中継ぎ"])
         cl_cnt = len(self.state["rosters"][team]["抑え"])
 
-        usage = p["用途別最高版"]
+        usage = {slot: u for slot, u in p["用途別最高版"].items()
+                 if declared_eligible(next((v for v in p['versions']
+                                            if v['version'] == u['版']), None), slot)}
         best_choice = None
 
         # 各GMはその場その場で「純粋性能重視」と「希少性(ドラフト価値)重視」のバランスを揺らがせる

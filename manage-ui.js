@@ -7,7 +7,7 @@ function confirmMutation(text){return confirm(text+(state?.pending_commit_hash?'
 function renderManagement(){
  const team=$('move-team').value||'自分';$('move-team').innerHTML=elOptions(TEAMS,team);renderMovePlayers();
  $('db-summary').textContent=`登録 ${db.players.length}人・${db.players.reduce((n,p)=>n+p.versions.length,0)}版 / 指名除外 ${db.players.filter(p=>p.disabled||db.excluded.includes(p.name)).length}人 · 変更内容は保存データに同梱`;
- renderManageList();renderPitchers();renderLineups();
+ const ar=db.aptitude_update_result;if(ar)$('aptitude-update-status').textContent=`今回反映 ${ar.applied.length}版 / 編集済み・削除済み・反映済みとして保持 ${ar.skipped.length}版。獲得履歴・既存評価点は保持しています。`;renderManageList();renderPitchers();renderLineups();
  if(editingPlayer&&db.players.some(p=>p.name===editingPlayer))loadPlayer(editingPlayer,editingVersion);
  if(!editingPlayer&&!$('edit-name').value)newPlayer();
 }
@@ -46,3 +46,5 @@ function renderLineups(){const entries=state.lineups||{};$('lineup-results').inn
 }
 $('auto-lineups').onclick=()=>act({op:'lineup'});$('auto-human').onclick=()=>act({op:'lineup',team:'自分'});
 $('manual-lineup').onsubmit=e=>{e.preventDefault();act({op:'lineup',team:'自分',order:[...$('lineup-fields').querySelectorAll('select')].map(x=>x.value)});};
+
+$('aptitude-update').onclick=async()=>{if(confirmMutation('掲載画像で確認できた適性を未編集の版に反映します。編集済み・追加済み・削除済みの版と既存評価点は保持します。'))await act({op:'database',edit:{action:'aptitudes'}});};

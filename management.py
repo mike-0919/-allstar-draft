@@ -1,6 +1,6 @@
 """Local database editing and roster management; standard library only."""
 import copy, hashlib, json, math, re
-from draft_manager import TEAMS, BATTER_POSITIONS as BAT, PITCHER_ROLES as PIT
+from draft_manager import TEAMS, BATTER_POSITIONS as BAT, PITCHER_ROLES as PIT, declared_eligible
 
 BAT_STATS = {'弾道':(1,4),'ミート':(0,100),'パワー':(0,100),'走力':(0,100),'肩力':(0,100),'守備力':(0,100),'捕球':(0,100)}
 PIT_STATS = {'球速':(80,175),'コントロール':(0,100),'スタミナ':(0,100),'総変化量':(0,42)}
@@ -90,6 +90,7 @@ def reindex(db):
         best={}
         for v in p['versions']:
             for slot,e in v['評価']['配置別'].items():
+                if not declared_eligible(v, slot):continue
                 if slot not in best or e['点']>best[slot]['点']:
                     best[slot]={'点':e['点'],'版':v['version'],'適性':e.get('適性',v.get('適性確度','不明'))}
         all_best[p['name']]=best
@@ -108,6 +109,11 @@ def reindex(db):
             b.update(順位=rank,母数=len(candidates),性能ランク=perf,代替水準差=round(diff,2),ドラフト価値ランク=val)
     for p in db['players']:
         best=all_best[p['name']];p['用途別最高版']=best
+        if not best:
+            p['推奨配置']=None
+            p['性能総合']={'配置':None,'点':0}
+            p['ドラフト価値']={'ランク':'E','代替水準差':0}
+            continue
         p['推奨配置']=max(best,key=lambda k:best[k]['代替水準差'])
         p['性能総合']={'配置':max(best,key=lambda k:best[k]['点']),'点':max(b['点'] for b in best.values())}
         p['ドラフト価値']={'ランク':best[p['推奨配置']]['ドラフト価値ランク'],'代替水準差':best[p['推奨配置']]['代替水準差']}
@@ -138,7 +144,9 @@ def validate_catalog(db,base,recalculate=False):
             unchanged=original is not None and all(v.get(key)==original.get(key) for key in ('stats','special_abilities','slots','role','bats'))
             # The supplied database contains documented missing values with estimated evaluations.
             # Retain those official-input estimates; new or edited versions require complete numeric inputs.
-            evaluated=copy.deepcopy(original) if unchanged else evaluate_version(v,k)
+            legacy=any(x['name']==n and x['version']==v.get('version') and
+                       x['before_sha256']==fingerprint(v) for x in base.get('aptitude_patches',[]))
+            evaluated=copy.deepcopy(v if legacy else original) if unchanged or legacy else evaluate_version(v,k)
             if evaluated['version'] in names:raise ValueError('同一人物の版名が重複しています。')
             names.add(evaluated['version'])
             if recalculate:vs[i]=evaluated
@@ -151,6 +159,8 @@ def validate_catalog(db,base,recalculate=False):
 
 class ManagementMixin:
     def refresh_database(self):
+        # Rebuild only derived choices/ranks. Version stats, scores and user edits stay intact.
+        reindex(self.db)
         self.excluded=set(self.db.get('excluded',[]));self.allowlist=set(self.db.get('named_allowlist',[]))
         self.players_by_name={p['name']:p for p in self.db['players']}
         # Deleting a drafted player removes future eligibility, not historical acquisitions.
@@ -196,7 +206,19 @@ class ManagementMixin:
 
     def edit_database(self,action,**args):
         d=copy.deepcopy(self.db)
-        if action=='import':
+        if action=='aptitudes':
+            applied=[];skipped=[]
+            for patch in self.base_database.get('aptitude_patches',[]):
+                p=next((p for p in d['players'] if p['name']==patch['name']),None)
+                v=next((v for v in p['versions'] if v['version']==patch['version']),None) if p else None
+                if v is None or fingerprint(v)!=patch['before_sha256']:
+                    skipped.append({'name':patch['name'],'version':patch['version']});continue
+                for key,value in patch['changes'].items():v[key]=copy.deepcopy(value)
+                applied.append({'name':patch['name'],'version':patch['version']})
+            d['aptitude_update_result']={'applied':applied,'skipped':skipped,
+                'note':'編集済み・削除済み・反映済みの版は上書きしません。既存評価点・獲得履歴は保持。'}
+            reindex(d)
+        elif action=='import':
             d=validate_catalog(args['database'],self.base_database,recalculate=True)
         else:
             name=args.get('name','').strip();p=next((p for p in d['players'] if p['name']==name),None)

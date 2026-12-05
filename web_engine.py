@@ -5,7 +5,7 @@ import copy
 import hashlib
 import json
 import os
-from draft_manager import DraftManager, TEAMS, AI_TEAMS, BATTER_POSITIONS, PITCHER_ROLES
+from draft_manager import DraftManager, TEAMS, AI_TEAMS, BATTER_POSITIONS, PITCHER_ROLES, declared_eligible
 from management import ManagementMixin, fingerprint, validate_catalog
 
 DB = 'allstar_2026_improved_database_v3.json'
@@ -98,8 +98,8 @@ class WebDraft(ManagementMixin, DraftManager):
             slot = pk.get('slot') or max(options, key=lambda s: p['用途別最高版'][s]['点'])
             version = pk.get('version') or p['用途別最高版'].get(slot, {}).get('版')
             v = next((v for v in p['versions'] if v['version'] == version), None)
-            if not v or slot not in v['評価']['配置別']:
-                raise ValueError('版と配置の組合せが存在しません。')
+            if not declared_eligible(v, slot):
+                raise ValueError('この版の登録適性にない配置です。適性未確認の場合は資料を確認してから編集してください。')
             pk.update(slot=slot, version=version)
         else:
             pk.setdefault('slot', str(pk.get('kind')) + '未配置')
@@ -183,6 +183,8 @@ class WebDraft(ManagementMixin, DraftManager):
 
     def prepare(self):
         # On reload keep the published commitment byte-for-byte, including empty AI picks.
+        if self.pending_aptitude_issues():
+            return
         while not self.state['completed']:
             active = self.active_teams()
             if not self.state['pending_commit_hash']:
@@ -190,6 +192,22 @@ class WebDraft(ManagementMixin, DraftManager):
             if '自分' in active:
                 break
             self.resolve_attempt(expected_hash=self.state['pending_commit_hash'])
+
+    def pending_aptitude_issues(self):
+        """Old commitments remain readable but cannot resolve an ineligible nomination."""
+        if not self.state.get('pending_commit_hash'):
+            return []
+        ok, payload, _ = self.verify_and_reveal_commit()
+        if not ok:
+            return []  # audit still rejects corrupt commitments
+        issues=[]
+        for team, pk in payload.get('picks', {}).items():
+            p=self.players_by_name.get(pk.get('player'))
+            if p:
+                v=next((v for v in p['versions'] if v['version']==pk.get('version')),None)
+                if not declared_eligible(v,pk.get('slot')):
+                    issues.append({'team':team,'player':pk.get('player'),'version':pk.get('version'),'slot':pk.get('slot')})
+        return issues
 
     def bundle(self):
         raw = open(self.commit_path, encoding='utf8').read() if os.path.exists(self.commit_path) else None
@@ -314,7 +332,10 @@ class WebDraft(ManagementMixin, DraftManager):
             assert ok and pay['round']==s['round'] and pay['attempt']==s['attempt']
             assert set(pay['picks']) == set(self.active_teams())-{'自分'}
             for t,pk in pay['picks'].items():
-                self.normalize_pick(t, pk)
+                # Preserve historical pending bytes for explicit recovery; resolve_attempt
+                # always performs strict validation. No old winner or hash is rewritten.
+                if t not in {x['team'] for x in self.pending_aptitude_issues()}:
+                    self.normalize_pick(t, pk)
 
 
 dm = None
@@ -359,7 +380,8 @@ def _dispatch(request):
         raise ValueError('未知の操作です。')
     dm.audit()
     dm.save_state()
-    return json.dumps({'state':dm.state, 'bundle':dm.bundle(),'database':dm.db}, ensure_ascii=False)
+    return json.dumps({'state':dm.state, 'bundle':dm.bundle(),'database':dm.db,
+                       'aptitude_issues':dm.pending_aptitude_issues()}, ensure_ascii=False)
 
 
 def dispatch(request):
