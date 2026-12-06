@@ -2,6 +2,9 @@
 import copy, hashlib, json, math, re
 from draft_manager import TEAMS, BATTER_POSITIONS as BAT, PITCHER_ROLES as PIT, declared_eligible, expanded_slots, OUTFIELD, PITCH_LEVELS, pitcher_aptitude, aptitude_adjustment, position_rating
 
+class PoolShortage(ValueError):
+    """Recoverable setup problem; DB editing/reset must remain available."""
+
 def validate_pitcher_levels(v):
     levels=v.get('pitcher_aptitudes',{})
     if not isinstance(levels,dict) or any(s not in PIT or level not in (*PITCH_LEVELS,None,'段階未確認') for s,level in levels.items()):
@@ -202,6 +205,8 @@ class ManagementMixin:
             reindex(d)
         elif action=='import':
             d=validate_catalog(args['database'],self.base_database,recalculate=True)
+            from save_migration import migrate_aptitudes
+            migrate_aptitudes(d,self.base_database)
         else:
             name=args.get('name','').strip();p=next((p for p in d['players'] if p['name']==name),None)
             if action=='save':
@@ -248,7 +253,11 @@ class ManagementMixin:
             p=next((p for p in d['players'] if p['name']==n),None)
             if p and (p['versions'][0]['評価']['種別']!=a['kind'] or not any(v['version']==a['version'] for v in p['versions'])):
                 raise ValueError(n+' の獲得済み種別・版は保持してください。')
-        self.db=d;self.refresh_database();self.ensure_pool()
+        self.db=d;self.refresh_database()
+        # An incomplete edited DB is valid data, but is not draft-ready. Preserve it
+        # so the user can fix roles incrementally; never bypass strict eligibility.
+        try:self.ensure_pool()
+        except PoolShortage:pass
         self.state['database_revision']=self.state.get('database_revision',0)+1
         self.state['lineups']={}
         self.invalidate_commit('選手DB変更')
@@ -275,7 +284,7 @@ class ManagementMixin:
                         deficits=[s for s,count in [('先発',6),('中継ぎ',5),('抑え',1)] for _ in range(max(0,count-len(r[s])))]
                         rows.extend(deficits[:remaining])
                 try:feasible(rows,people,points)
-                except ValueError as exc:raise ValueError(('新規ドラフト' if fresh else '残り編成')+'の候補不足：'+str(exc)) from exc
+                except ValueError as exc:raise PoolShortage(('新規ドラフト' if fresh else '残り編成')+'の候補不足：'+str(exc)) from exc
 
     def effective_version(self,name):
         a=self.state['acquired'][name];p=self.players_by_name.get(name)

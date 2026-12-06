@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 from draft_manager import DraftManager, TEAMS, AI_TEAMS, BATTER_POSITIONS, PITCHER_ROLES, declared_eligible
-from management import ManagementMixin, fingerprint, validate_catalog
+from management import ManagementMixin, fingerprint, validate_catalog, PoolShortage
 
 DB = 'allstar_2026_improved_database_v3.json'
 
@@ -29,6 +29,33 @@ class WebDraft(ManagementMixin, DraftManager):
 
     def is_available(self, player_name):
         return super().is_available(player_name) and not self.players_by_name.get(player_name,{}).get('disabled',False)
+
+    def reset_progress(self,database=None):
+        """Clear only draft progress, even when no complete strict roster exists."""
+        if database is not None:
+            from save_migration import migrate_aptitudes
+            self.db=migrate_aptitudes(validate_catalog(database,self.base_database),self.base_database)
+        self.init_new_draft()
+        self.refresh_database()
+
+    def prepare_for_ui(self):
+        try:
+            self.prepare()
+            return None
+        except PoolShortage as exc:
+            return str(exc)
+
+    def candidate_summary(self):
+        from draft_manager import pitcher_aptitude
+        summary={}
+        for role,target in [('先発',6),('中継ぎ',5),('抑え',1)]:
+            pool=[p for p in self.db['players'] if not p.get('disabled') and p['name'] not in self.excluded]
+            eligible=[p for p in pool if any(declared_eligible(v,role) for v in p['versions'] if v['評価']['種別']=='投手')]
+            summary[role]={'registered_people':len(eligible),'available_people':sum(p['name'] not in self.state['acquired'] for p in eligible),
+               'eligible_versions':sum(declared_eligible(v,role) for p in pool for v in p['versions'] if v['評価']['種別']=='投手'),
+               'unknown_versions':sum(pitcher_aptitude(v,role)=='未確認' for p in pool for v in p['versions'] if v['評価']['種別']=='投手'),
+               'remaining_slots':sum(max(0,target-len(self.state['rosters'][t][role])) for t in TEAMS)}
+        return summary
 
     def pitcher_roles(self, team):
         r=self.state['rosters'][team];count=self.team_counts(team)[1]
@@ -228,6 +255,8 @@ class WebDraft(ManagementMixin, DraftManager):
         if schema==2 and fingerprint(bundle.get('database'))!=bundle.get('database_sha256'):
             raise ValueError('保存DBのハッシュが一致しません。')
         newdb=validate_catalog(bundle['database'],self.base_database) if schema==2 else copy.deepcopy(self.base_database)
+        from save_migration import migrate_aptitudes
+        migrate_aptitudes(newdb,self.base_database)
         old = copy.deepcopy(self.bundle())
         try:
             self.db=newdb
@@ -350,29 +379,39 @@ dm = None
 def _dispatch(request):
     global dm
     op = request['op']
+    setup_issue=None
     if dm is None:
         dm = WebDraft()
     if op == 'init':
         if request.get('bundle'):
             dm.restore(request['bundle'])
-        dm.prepare()
+        setup_issue=dm.prepare_for_ui()
     elif op == 'pick':
         dm.resolve_attempt(request['pick'], request['hash'])
-        dm.prepare()
+        setup_issue=dm.prepare_for_ui()
     elif op == 'reset':
-        dm.init_new_draft()
-        dm.prepare()
+        dm.reset_progress(request.get('database'))
+        setup_issue=dm.prepare_for_ui()
+    elif op == 'database_recovery':
+        # A broken draft must not prevent inspection of an independently verified DB.
+        # The UI keeps the original save and only persists this preview on confirmation.
+        saved=request['bundle']
+        if saved.get('schema')!=2 or fingerprint(saved.get('database'))!=saved.get('database_sha256'):
+            raise ValueError('保存DBの整合性を確認できないため、自動復旧・上書きしません。')
+        dm.reset_progress(saved['database'])
+        setup_issue=dm.prepare_for_ui()
     elif op == 'restore':
         dm.restore(request['bundle'])
-        dm.prepare()
+        setup_issue=dm.prepare_for_ui()
     elif op == 'external':
         dm.register_external(**request['player'])
+        setup_issue=dm.prepare_for_ui()
     elif op == 'move':
         dm.move_player(**request['move'])
-        dm.prepare()
+        setup_issue=dm.prepare_for_ui()
     elif op == 'database':
         dm.edit_database(**request['edit'])
-        dm.prepare()
+        setup_issue=dm.prepare_for_ui()
     elif op == 'lineup':
         from lineup import set_lineups
         set_lineups(dm,request.get('team'),request.get('order'))
@@ -381,13 +420,13 @@ def _dispatch(request):
         dm.state.setdefault('invalidated_commits', []).append(dm.state['pending_commit_hash'])
         dm.state['pending_commit_hash'] = None
         dm.state['pending_teams'] = []
-        dm.prepare()
+        setup_issue=dm.prepare_for_ui()
     else:
         raise ValueError('未知の操作です。')
     dm.audit()
     dm.save_state()
     return json.dumps({'state':dm.state, 'bundle':dm.bundle(),'database':dm.db,
-                       'aptitude_issues':dm.pending_aptitude_issues()}, ensure_ascii=False)
+                       'aptitude_issues':dm.pending_aptitude_issues(),'setup_issue':setup_issue,'candidate_summary':dm.candidate_summary()}, ensure_ascii=False)
 
 
 def dispatch(request):
