@@ -332,14 +332,21 @@ class DeterministicRNG {
       if (v < limit) return v % n;
     }
   }
+  async nextFloat() {
+    return (await this.nextUint32()) / 4294967296;
+  }
   async choice(arr) {
     return arr[await this.randBelow(arr.length)];
   }
-  async jitter(sigma = 0.6) {
-    const u1 = ((await this.nextUint32()) + 1) / 4294967297;
-    const u2 = (await this.nextUint32()) / 4294967296;
-    const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
-    return z * sigma;
+  async weightedChoice(items, weights) {
+    const total = weights.reduce((a, b) => a + b, 0);
+    if (total <= 0) return items[0];
+    let r = (await this.nextFloat()) * total;
+    for (let i = 0; i < items.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return items[i];
+    }
+    return items[items.length - 1];
   }
 }
 
@@ -514,10 +521,6 @@ function canCompleteGlobal(rosters, takenSet, extraTaken, removedByTeam) {
   return canFillSlotsByPlayers(flat, availableOptions(takenSet, extraTaken));
 }
 
-// 戦略的ロスター構築評価：
-// ・守備枠（捕手・内野・外野）と投手枠は、全体需要と上位層の枯渇度に応じて「今取る価値（限界価値）」を算出する。
-// ・DHは「他の守備枠で溢れた強打者を後から収容できる柔軟枠」なので、残っている守備枠・投手枠が多い序盤は
-//   DHを早期固定する機会費用（守備層の薄化・残り枠の自由度低下）を織り込む。
 function evaluateRosterGain(opt, availAfterSelf, totalOpenAllTeamsBySlot, roundNum) {
   const totalDemand = Math.max(1, totalOpenAllTeamsBySlot[opt.slot] || 1);
   const sameSlotPoints = availAfterSelf
@@ -525,18 +528,17 @@ function evaluateRosterGain(opt, availAfterSelf, totalOpenAllTeamsBySlot, roundN
     .map(o => o.point)
     .sort((a, b) => b - a);
 
-  const stepDrop = Math.min(sameSlotPoints.length - 1, Math.max(1, Math.min(6, Math.ceil(totalDemand * 0.45))));
+  const stepDrop = Math.min(sameSlotPoints.length - 1, Math.max(1, Math.min(5, Math.ceil(totalDemand * 0.4))));
   const fallbackPt = stepDrop >= 0 ? sameSlotPoints[stepDrop] : 60;
-  const scarcityDrop = Math.max(0, opt.point - fallbackPt);
+  // 希少性差に上限（最大5.0点）を設けて、1つのポジション（捕手など）だけに全員殺到するのを防ぐ
+  const scarcityDrop = Math.min(5.0, Math.max(0, opt.point - fallbackPt));
 
   if (opt.slot === "DH") {
-    // 序盤はDHを早く埋めるほど「他の守備/投手枠を優先すべき局面での柔軟性」が失われるため、
-    // 巡目が進むにつれて機会費用が逓減する形にする
     const earlyFlexibilityCost = Math.max(0, (7 - roundNum) * 1.1);
     return opt.point * 0.75 - earlyFlexibilityCost;
   }
 
-  return opt.point * 0.65 + (opt.point + scarcityDrop) * 0.35;
+  return opt.point * 0.72 + (opt.point + scarcityDrop) * 0.28;
 }
 
 async function decideAIPicksForPending(pendingTeams, roundNum, attemptNum) {
@@ -563,15 +565,29 @@ async function decideAIPicksForPending(pendingTeams, roundNum, attemptNum) {
       feasible = avail.filter(o => slotSet.has(o.slot));
     }
 
-    const scored = [];
+    // 同一選手で複数枠が候補にある場合は、その選手にとって最も評価値が高い枠を代表にする
+    const bestByPlayer = new Map();
     for (const opt of feasible) {
       const afterAvail = avail.filter(o => o.playerName !== opt.playerName);
-      const baseVal = evaluateRosterGain(opt, afterAvail, totalOpenBySlot, roundNum);
-      const score = baseVal + (await rng.jitter(0.7));
-      scored.push({ opt, score });
+      const score = evaluateRosterGain(opt, afterAvail, totalOpenBySlot, roundNum);
+      const prev = bestByPlayer.get(opt.playerName);
+      if (!prev || score > prev.score) {
+        bestByPlayer.set(opt.playerName, { opt, score });
+      }
     }
-    scored.sort((a, b) => (b.score - a.score) || (b.opt.point - a.opt.point) || a.opt.playerName.localeCompare(b.opt.playerName));
-    aiPicks[team] = scored[0].opt;
+
+    const ranked = Array.from(bestByPlayer.values()).sort(
+      (a, b) => (b.score - a.score) || (b.opt.point - a.opt.point) || a.opt.playerName.localeCompare(b.opt.playerName)
+    );
+
+    // 序盤（1〜4巡）はトップ5名のSランク級から評価値に応じたソフトマックス重みで分散選択（競合と一本釣りが自然に混在）
+    const poolSize = roundNum <= 4 ? Math.min(5, ranked.length) : Math.min(3, ranked.length);
+    const topPool = ranked.slice(0, poolSize);
+    const maxS = topPool[0].score;
+    const temp = roundNum <= 4 ? 1.6 : 0.9;
+    const weights = topPool.map(x => Math.exp((x.score - maxS) / temp));
+    const chosen = await rng.weightedChoice(topPool, weights);
+    aiPicks[team] = chosen.opt;
   }
 
   const commitHash = await sha256Hex(JSON.stringify({
